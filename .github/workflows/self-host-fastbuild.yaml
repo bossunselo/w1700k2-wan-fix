@@ -5,7 +5,7 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     runs-on: self-hosted
-    strategy: {fail-fast: false, matrix: {target: [ubi2-oc]}}
+    strategy: {fail-fast: false, matrix: {target: [ubi2]}}
     env:
       DK_OPENWRT: /bld/openwrt
       DK_BIN: /bld/openwrt_bin
@@ -52,9 +52,6 @@ jobs:
     - name: Prepare OpenWrt source
       run: |
         docker_exec DK bash -e -c '
-          # git archive emits 664/775; root tar restores verbatim -> force umask-honoring extraction
-          umask 022
-          export TAR_OPTIONS="--no-same-permissions"
           . $DK_USER/default/settings.ini &>/dev/null ||:
           . $DK_PROFILE/settings.ini
           [[ $REPO_URL && $REPO_BRANCH ]] || { echo "::error::Missing REPO_URL or REPO_BRANCH"; exit 1; }
@@ -69,21 +66,23 @@ jobs:
           ln -sf $DK_BIN bin && ln -sf /dlcache dl && ln -sf /stcache staging_dir
           bp=$DK_PROFILE fc=feeds.conf
           cp $bp/files/$fc $fc 2>&- && cp $fc /tmp/feeds.bak
-          rm -rf feeds/* &>/dev/null; ./scripts/feeds update -a &>/dev/null; ./scripts/feeds install -a
+          rm -rf feeds package/feeds &>/dev/null; ./scripts/feeds update -a &>/dev/null; ./scripts/feeds install -a
           mv /tmp/feeds.bak $fc &>/dev/null ||:
           cp $bp/config.diff .config
           cat $bp/patches/*.patch 2>&- | patch -d . -p0 --forward ||:
           cp -r $bp/files/ . &>/dev/null ||:
           bash $bp/custom.sh &>/dev/null ||:
           make defconfig; echo "CONFIG_VERSION_NUMBER=${{ matrix.target }}" >> .config
+          umask 022
+          grep -qF -- "--no-same-permissions -xf " include/download.mk || sed -i "s/-xf /--no-same-permissions -xf /" include/download.mk
           make download -j8 2>&1 | tee /dev/stderr | grep -q "ERROR:" || [ $PIPESTATUS -ne 0 ] && exit 1 ||:
+          git checkout -- include/download.mk ||:
         '
 
     - name: Compile OpenWrt
       run: |
         for mode in c s; do
           docker_exec -e MODE=$mode DK bash -c '
-            # git archive emits 664/775; root tar restores verbatim -> force umask-honoring extraction
             umask 022
             export TAR_OPTIONS="--no-same-permissions"
             bash $DK_PROFILE/pre_compile.sh 2>&- ||:

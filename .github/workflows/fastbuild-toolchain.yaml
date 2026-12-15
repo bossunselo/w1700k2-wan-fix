@@ -8,14 +8,14 @@ jobs:
   build:
     name: Build toolchain
     runs-on: ubuntu-26.04-arm
-    strategy: {fail-fast: false, matrix: {target: [kernel73-oc, kernel73, ubi2-oc, ubi2, SNAPSHOT]}}
+    strategy: {fail-fast: false, matrix: {target: [kernel73, kernel74, ubi2, SNAPSHOT]}}
     env:
       DK_OPENWRT: /bld/openwrt
       DK_BIN: /bld/openwrt_bin
       DK_USER: /bld/user
       DK_PROFILE: /bld/user/current
       GH_TOKEN: ${{ github.token }}
-      IMG_BASE: ghcr.io/w1700k/fastbuild_base:base-toolchain
+      IMG_BASE: ghcr.io/w1700k/fastbuild_base:base-toolchain-${{ matrix.target }}
     steps:
     - uses: actions/checkout@v7
 
@@ -40,9 +40,6 @@ jobs:
     - name: Prepare OpenWrt source
       run: |
         docker_exec DK bash -e -c '
-          # git archive emits 664/775; root tar restores verbatim -> force umask-honoring extraction
-          umask 022
-          export TAR_OPTIONS="--no-same-permissions"
           . $DK_USER/default/settings.ini &>/dev/null ||:
           . $DK_PROFILE/settings.ini
           [[ $REPO_URL && $REPO_BRANCH ]] || { echo "::error::Missing REPO_URL or REPO_BRANCH"; exit 1; }
@@ -58,21 +55,23 @@ jobs:
           bp=$DK_PROFILE fc=feeds.conf
           if [ -f $bp/files/$fc ]; then cp $bp/files/$fc $fc; elif [ -f feeds.conf.default ]; then cp feeds.conf.default $fc; else echo "::error::no $fc in profile files/ nor repo default" >&2; exit 1; fi
           cp $fc /tmp/feeds.bak
-          rm -rf feeds/* &>/dev/null; ./scripts/feeds update -a &>/dev/null; ./scripts/feeds install -a
+          rm -rf feeds package/feeds &>/dev/null; ./scripts/feeds update -a &>/dev/null; ./scripts/feeds install -a
           mv /tmp/feeds.bak $fc &>/dev/null ||:
           cp $bp/config.diff .config
           cat $bp/patches/*.patch 2>&- | patch -d . -p0 --forward ||:
           cp -r $bp/files/ . &>/dev/null ||:
           bash $bp/custom.sh &>/dev/null ||:
           make defconfig
+          umask 022
+          grep -qF -- "--no-same-permissions -xf " include/download.mk || sed -i "s/-xf /--no-same-permissions -xf /" include/download.mk
           make download -j8 2>&1 | tee /dev/stderr | grep -q "ERROR:" || [ $PIPESTATUS -ne 0 ] && exit 1 ||:
+          git checkout -- include/download.mk ||:
         '
 
     - name: Compile OpenWrt
       run: |
         for mode in c s; do
           if docker_exec -e MODE=$mode DK bash -e -c '
-            # git archive emits 664/775; root tar restores verbatim -> force umask-honoring extraction
             umask 022
             export TAR_OPTIONS="--no-same-permissions"
             bash $DK_PROFILE/pre_compile.sh 2>&- ||:
